@@ -178,7 +178,6 @@ describe("blocksToMarkdown", () => {
 			["a lone asterisk", "\\*"],
 			["an ordered list marker", "1\\. not a list"],
 			["a heading marker", "\\# not a heading"],
-			["a quote marker", "\\> not a quote"],
 			["a thematic break", "\\---"],
 			["a table", "a | b\n\\--- | ---"],
 			["a link", "\\[text](https://example.com)"],
@@ -197,6 +196,35 @@ describe("blocksToMarkdown", () => {
 					blocks,
 				);
 			}
+		});
+
+		it("round-trips a quote marker in rich_text", () => {
+			const options = { preferSectionBlocks: false };
+			const blocks = markdownToBlocks("\\> not a quote", options);
+			expect(markdownToBlocks(blocksToMarkdown(blocks), options)).toEqual(
+				blocks,
+			);
+		});
+
+		it("keeps a quote in section mrkdwn", () => {
+			expect(
+				blocksToMarkdown([
+					{ type: "section", text: { type: "mrkdwn", text: "> quoted" } },
+				]),
+			).toBe("> quoted");
+		});
+
+		it.each(["]", "*", "_", "~"])("keeps %s after a bare host out of the URL", (mark) => {
+			const text = `${mark}https://example.com${mark}`;
+			const markdown = blocksToMarkdown([
+				{
+					type: "rich_text",
+					elements: [
+						{ type: "rich_text_section", elements: [{ type: "text", text }] },
+					],
+				},
+			]);
+			expect(markdown).not.toContain("example.com\\");
 		});
 
 		it("round-trips HTML in rich_text", () => {

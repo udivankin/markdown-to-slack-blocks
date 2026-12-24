@@ -824,7 +824,7 @@ type EscapeMarkdownOptions = {
 };
 
 const BARE_URL_REGEX =
-	/(?<![A-Za-z0-9])(?:https?:\/\/|www\.)[a-z0-9-]+(?:\.[a-z0-9-]+)*(?:[/?#:][^\s<]*)?/gi;
+	/(?<![A-Za-z0-9])(?:https?:\/\/|www\.)[a-z0-9-]+(?:\.[a-z0-9-]+)*[^\s<]*/gi;
 
 /**
  * Backslash-escapes characters in literal text that Markdown would otherwise
@@ -854,7 +854,7 @@ function escapeMarkdown(
 	return result
 		.split("\n")
 		.map((line, index) =>
-			index > 0 || atLineStart ? escapeMarkdownLineStart(line) : line,
+			index > 0 || atLineStart ? escapeMarkdownLineStart(line, isMrkdwn) : line,
 		)
 		.join("\n");
 }
@@ -892,7 +892,9 @@ function escapeMarkdownInline(text: string, isMrkdwn: boolean): string {
 		});
 }
 
-function escapeMarkdownLineStart(line: string): string {
+function escapeMarkdownLineStart(line: string, isMrkdwn = false): string {
+	// `>` starts a real quote in Slack mrkdwn, so it isn't literal text there.
+	if (isMrkdwn && /^\s*>/.test(line)) return line;
 	return (
 		line
 			// Bullet, heading and quote markers
