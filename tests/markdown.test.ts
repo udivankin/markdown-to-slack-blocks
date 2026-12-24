@@ -169,4 +169,137 @@ describe("blocksToMarkdown", () => {
 
 		expect(roundTripped).toEqual(expectedBlocks);
 	});
+
+	describe("literal Markdown syntax", () => {
+		it.each([
+			["emphasis in a quote", "> quote with \\*star\\*"],
+			["emphasis in a table cell", "| Expr |\n| --- |\n| 2\\*3\\*4 |"],
+			["a bullet marker", "\\- not a list"],
+			["a lone asterisk", "\\*"],
+			["an ordered list marker", "1\\. not a list"],
+			["a heading marker", "\\# not a heading"],
+			["a thematic break", "\\---"],
+			["a table", "a | b\n\\--- | ---"],
+			["a link", "\\[text](https://example.com)"],
+			["inline code", "\\`not code\\`"],
+			["strikethrough", "\\~not struck\\~"],
+			["an entity", "\\&copy; 2026"],
+			["a backslash", "a \\\\* b"],
+			["a marker in a list item", "- \\- not nested"],
+			["a format-wrapped list marker", "**1\\. not a list**"],
+			["a trailing heading sequence", "# C \\#"],
+		])("round-trips %s", (_name, markdown) => {
+			for (const preferSectionBlocks of [true, false]) {
+				const options = { preferSectionBlocks };
+				const blocks = markdownToBlocks(markdown, options);
+				expect(markdownToBlocks(blocksToMarkdown(blocks), options)).toEqual(
+					blocks,
+				);
+			}
+		});
+
+		it("round-trips a quote marker in rich_text", () => {
+			const options = { preferSectionBlocks: false };
+			const blocks = markdownToBlocks("\\> not a quote", options);
+			expect(markdownToBlocks(blocksToMarkdown(blocks), options)).toEqual(
+				blocks,
+			);
+		});
+
+		it("keeps a quote in section mrkdwn", () => {
+			expect(
+				blocksToMarkdown([
+					{ type: "section", text: { type: "mrkdwn", text: "> quoted" } },
+				]),
+			).toBe("> quoted");
+		});
+
+		it.each(["]", "*", "_", "~"])("keeps %s after a bare host out of the URL", (mark) => {
+			const text = `${mark}https://example.com${mark}`;
+			const markdown = blocksToMarkdown([
+				{
+					type: "rich_text",
+					elements: [
+						{ type: "rich_text_section", elements: [{ type: "text", text }] },
+					],
+				},
+			]);
+			expect(markdown).not.toContain("example.com\\");
+		});
+
+		it("round-trips HTML in rich_text", () => {
+			// Section mrkdwn is excluded because `<b>` is Slack link syntax there.
+			const options = { preferSectionBlocks: false };
+			const blocks = markdownToBlocks("\\<b>not HTML\\</b>", options);
+			const markdown = blocksToMarkdown(blocks);
+			expect(markdown).toBe("\\<b>not HTML\\</b>");
+			expect(markdownToBlocks(markdown, options)).toEqual(blocks);
+		});
+
+		it("leaves characters that are already inert unescaped", () => {
+			const text =
+				"snake_case, 2 * 3, C#, a-b, 1.5, R&D, x < y, C:\\new, https://example.com/a_/b";
+			const blocks: Block[] = [
+				{
+					type: "rich_text",
+					elements: [
+						{ type: "rich_text_section", elements: [{ type: "text", text }] },
+					],
+				},
+				{ type: "section", text: { type: "mrkdwn", text } },
+			];
+			expect(blocksToMarkdown(blocks)).toBe(`${text}\n\n${text}`);
+		});
+
+		it("does not escape code", () => {
+			const code = "a*b*c [x] _y_ \\*";
+			const blocks: Block[] = [
+				{
+					type: "rich_text",
+					elements: [
+						{
+							type: "rich_text_section",
+							elements: [{ type: "text", text: code, style: { code: true } }],
+						},
+						{
+							type: "rich_text_preformatted",
+							elements: [{ type: "text", text: code }],
+						},
+					],
+				},
+			];
+			expect(blocksToMarkdown(blocks)).toBe(
+				`\`${code}\`\n\n\`\`\`\n${code}\n\`\`\``,
+			);
+		});
+
+		it("keeps mrkdwn entities so they decode to the characters Slack shows", () => {
+			expect(
+				blocksToMarkdown([
+					{
+						type: "section",
+						text: { type: "mrkdwn", text: "&lt;b&gt; &amp; &copy;" },
+					},
+				]),
+			).toBe("&lt;b&gt; &amp; \\&copy;");
+		});
+
+		it("escapes link labels", () => {
+			expect(
+				blocksToMarkdown([
+					{
+						type: "rich_text",
+						elements: [
+							{
+								type: "rich_text_section",
+								elements: [
+									{ type: "link", url: "https://example.com", text: "a] *b*" },
+								],
+							},
+						],
+					},
+				]),
+			).toBe("[a\\] \\*b\\*](<https://example.com>)");
+		});
+	});
 });

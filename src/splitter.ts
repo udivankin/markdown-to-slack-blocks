@@ -462,7 +462,7 @@ function renderBlockAsMarkdown(
 		case "section":
 			return renderSectionBlockAsMarkdown(block, options);
 		case "header":
-			return `# ${block.text.text}`;
+			return `# ${escapeMarkdownHeading(block.text.text)}`;
 		case "context":
 			return block.elements
 				.map((element) =>
@@ -518,7 +518,7 @@ function renderTextObjectAsMarkdown(
 	if (!text) return "";
 	return text.type === "mrkdwn"
 		? convertMrkdwnToMarkdown(text.text, options)
-		: text.text;
+		: escapeMarkdown(text.text);
 }
 
 function renderRichTextBlockAsMarkdown(
@@ -578,7 +578,7 @@ function renderRichTextHeadingAsMarkdown(block: RichTextBlock): string {
 		return "";
 	}
 
-	return `### ${textElement.text}`;
+	return `### ${escapeMarkdownHeading(textElement.text)}`;
 }
 
 type RenderedRichTextElement = {
@@ -623,9 +623,32 @@ function renderRichTextSectionAsMarkdown(
 	section: RichTextSection,
 	options?: BlocksToMarkdownOptions,
 ): string {
-	return section.elements
-		.map((element) => renderRichTextSectionElementAsMarkdown(element, options))
-		.join("");
+	let markdown = "";
+	for (const element of section.elements) {
+		markdown += renderRichTextSectionElementAsMarkdown(
+			escapeRichTextSectionElement(element, isAtLineStart(markdown)),
+			options,
+		);
+	}
+	return markdown;
+}
+
+/**
+ * Escapes the literal text of an element. Code is left alone because backslash
+ * escapes are not processed inside it.
+ */
+function escapeRichTextSectionElement(
+	element: RichTextSectionElement,
+	atLineStart: boolean,
+): RichTextSectionElement {
+	if (element.style?.code) return element;
+	if (element.type === "text") {
+		return { ...element, text: escapeMarkdown(element.text, { atLineStart }) };
+	}
+	if (element.type === "link" && element.text) {
+		return { ...element, text: escapeMarkdownLabel(element.text) };
+	}
+	return element;
 }
 
 function renderRichTextListAsMarkdown(
@@ -730,11 +753,11 @@ function renderImageBlockAsMarkdown(block: {
 	const title = block.title?.text
 		? ` "${block.title.text.replace(/"/g, '\\"')}"`
 		: "";
-	return `![${block.alt_text}](<${block.image_url}>${title})`;
+	return `![${escapeMarkdownLabel(block.alt_text)}](<${block.image_url}>${title})`;
 }
 
 function renderImageElementAsMarkdown(element: ImageElement): string {
-	return `![${element.alt_text}](<${element.image_url}>)`;
+	return `![${escapeMarkdownLabel(element.alt_text)}](<${element.image_url}>)`;
 }
 
 function renderTableBlockAsMarkdown(
@@ -786,9 +809,109 @@ function renderDataTableCellAsMarkdown(
 ): string {
 	const rendered =
 		cell.type === "raw_text" || cell.type === "raw_number"
-			? cell.text
+			? escapeMarkdown(cell.text, { atLineStart: false })
 			: renderRichTextBlockBodyAsMarkdown(cell, options);
 	return rendered.replace(/\|/g, "\\|").replace(/\n/g, "\\n");
+}
+
+type EscapeMarkdownOptions = {
+	/** Whether the text begins a line, where list, heading and quote markers apply. */
+	atLineStart?: boolean;
+	/** Whether the text is a link label or image alt, where bare URLs are not autolinked. */
+	inLabel?: boolean;
+	/** Whether the text is Slack mrkdwn, where `&amp;`, `&lt;` and `&gt;` are entities. */
+	isMrkdwn?: boolean;
+};
+
+const BARE_URL_REGEX =
+	/(?<![A-Za-z0-9])(?:https?:\/\/|www\.)[a-z0-9-]+(?:\.[a-z0-9-]+)*[^\s<]*/gi;
+
+/**
+ * Backslash-escapes characters in literal text that Markdown would otherwise
+ * parse as syntax. Characters that are already inert where they appear, such as
+ * the underscores in `snake_case`, are left alone to keep the output readable.
+ */
+function escapeMarkdown(
+	text: string,
+	options: EscapeMarkdownOptions = {},
+): string {
+	const { atLineStart = true, inLabel = false, isMrkdwn = false } = options;
+	if (inLabel) return escapeMarkdownInline(text, isMrkdwn);
+
+	// Backslashes inside a bare URL would become part of the autolinked address.
+	let result = "";
+	let lastIndex = 0;
+	for (const match of text.matchAll(BARE_URL_REGEX)) {
+		result += escapeMarkdownInline(
+			text.slice(lastIndex, match.index),
+			isMrkdwn,
+		);
+		result += match[0];
+		lastIndex = match.index + match[0].length;
+	}
+	result += escapeMarkdownInline(text.slice(lastIndex), isMrkdwn);
+
+	return result
+		.split("\n")
+		.map((line, index) =>
+			index > 0 || atLineStart ? escapeMarkdownLineStart(line, isMrkdwn) : line,
+		)
+		.join("\n");
+}
+
+function escapeMarkdownLabel(text: string): string {
+	return escapeMarkdown(text, { inLabel: true });
+}
+
+function escapeMarkdownHeading(text: string): string {
+	// A trailing run of # would be dropped as the heading's closing sequence.
+	return escapeMarkdown(text, { atLineStart: false }).replace(
+		/(^|\s)(#+\s*)$/,
+		"$1\\$2",
+	);
+}
+
+function escapeMarkdownInline(text: string, isMrkdwn: boolean): string {
+	const entity = isMrkdwn ? /&(?!(?:amp|lt|gt);)(?=#?\w+;)/g : /&(?=#?\w+;)/g;
+
+	return text
+		.replace(/\\(?=[!-/:-@[-`{-~]|$)|[`[\]]/gm, "\\$&")
+		.replace(/<(?=[A-Za-z/!?])/g, "\\<")
+		.replace(entity, "\\&")
+		.replace(/\*+|_+|~+/g, (run, index: number, source: string) => {
+			const previous = source[index - 1];
+			const next = source[index + run.length];
+			const isInert =
+				run[0] === "_"
+					? isWordCharacter(previous) && isWordCharacter(next)
+					: previous !== undefined &&
+						next !== undefined &&
+						isWhitespace(previous) &&
+						isWhitespace(next);
+			return isInert ? run : run.replace(/./g, "\\$&");
+		});
+}
+
+function escapeMarkdownLineStart(line: string, isMrkdwn = false): string {
+	// `>` starts a real quote in Slack mrkdwn, so it isn't literal text there.
+	if (isMrkdwn && /^\s*>/.test(line)) return line;
+	return (
+		line
+			// Bullet, heading and quote markers
+			.replace(/^(\s*)([-+*](?=\s|$)|#{1,6}(?=\s|$)|>)/, "$1\\$2")
+			// Ordered list markers
+			.replace(/^(\s*\d{1,9})([.)])(?=\s|$)/, "$1\\$2")
+			// Thematic breaks, setext underlines and table delimiter rows
+			.replace(/^(\s*)([-=|:][-=|:\s]*)$/, "$1\\$2")
+	);
+}
+
+function isAtLineStart(markdown: string): boolean {
+	return markdown === "" || markdown.endsWith("\n");
+}
+
+function isWordCharacter(character: string | undefined): boolean {
+	return character !== undefined && /[\p{L}\p{N}]/u.test(character);
 }
 
 function applyMarkdownStyle(text: string, style?: RichTextStyle): string {
@@ -842,8 +965,22 @@ function indentMultilineMarkdown(prefix: string, text: string): string {
 function convertMrkdwnToMarkdown(
 	text: string,
 	options?: BlocksToMarkdownOptions,
+	escapeOptions: EscapeMarkdownOptions = {},
 ): string {
+	const { atLineStart = true, inLabel = false } = escapeOptions;
 	let result = "";
+	let literal = "";
+
+	const isLineStart = () =>
+		result === "" ? atLineStart : isAtLineStart(result);
+	const flushLiteral = () => {
+		result += escapeMarkdown(literal, {
+			atLineStart: isLineStart(),
+			inLabel,
+			isMrkdwn: true,
+		});
+		literal = "";
+	};
 
 	for (let index = 0; index < text.length; index++) {
 		const character = text[index];
@@ -851,6 +988,7 @@ function convertMrkdwnToMarkdown(
 		if (character === "`") {
 			const closingIndex = text.indexOf("`", index + 1);
 			if (closingIndex !== -1) {
+				flushLiteral();
 				result += wrapInlineCode(text.slice(index + 1, closingIndex));
 				index = closingIndex;
 				continue;
@@ -860,6 +998,7 @@ function convertMrkdwnToMarkdown(
 		if (character === "<") {
 			const closingIndex = text.indexOf(">", index + 1);
 			if (closingIndex !== -1) {
+				flushLiteral();
 				result += convertAngleBracketTokenToMarkdown(
 					text.slice(index, closingIndex + 1),
 					options,
@@ -872,9 +1011,11 @@ function convertMrkdwnToMarkdown(
 		if (isMrkdwnStyleMarker(character) && isValidMrkdwnStyleOpen(text, index)) {
 			const closingIndex = findClosingMrkdwnStyleMarker(text, index);
 			if (closingIndex !== -1) {
+				flushLiteral();
 				const inner = convertMrkdwnToMarkdown(
 					text.slice(index + 1, closingIndex),
 					options,
+					{ atLineStart: isLineStart(), inLabel },
 				);
 				result += wrapConvertedMrkdwnStyle(character, inner);
 				index = closingIndex;
@@ -882,9 +1023,10 @@ function convertMrkdwnToMarkdown(
 			}
 		}
 
-		result += character;
+		literal += character;
 	}
 
+	flushLiteral();
 	return result;
 }
 
@@ -917,7 +1059,7 @@ function convertAngleBracketTokenToMarkdown(
 	const formattedLinkMatch = token.match(/^<([^|>]+)\|(.+)>$/);
 	if (formattedLinkMatch) {
 		const [, url, label] = formattedLinkMatch;
-		return `[${convertMrkdwnToMarkdown(label, options)}](<${url}>)`;
+		return `[${convertMrkdwnToMarkdown(label, options, { inLabel: true })}](<${url}>)`;
 	}
 
 	const autoLinkMatch = token.match(/^<([^>]+)>$/);
