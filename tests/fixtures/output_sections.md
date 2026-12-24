@@ -80,7 +80,7 @@ Previously Bold-wrapped lists were not supported.
 
 Previously Italic-wrapped lists were not supported.
 
-- Checkbox-wrapped list item~
+- Checkbox-wrapped list item\~
 
 Previously strike-wrapped unordered lists were not supported.
 
